@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import copy
 import hashlib
 import json
 import re
@@ -65,7 +64,7 @@ def without_screenshot_metadata(value):
                 if key not in SCREENSHOT_METADATA}
     if isinstance(value, list):
         return [without_screenshot_metadata(item) for item in value]
-    return copy.deepcopy(value)
+    return value
 
 
 def check_groups(groups, context):
@@ -128,6 +127,7 @@ def rule_count(group):
 
 def expand_globals(source, app_ids):
     require_object(source, "global source")
+    require_int(source.get("formatVersion"), "global formatVersion")
     if source.get("formatVersion") != 1:
         raise BuildError("Unsupported global source formatVersion")
     if set(source) - {"formatVersion", "groupDefaults", "selectorDefinitions", "groups", "appScopes"}:
@@ -158,12 +158,13 @@ def expand_globals(source, app_ids):
         if isinstance(value, list):
             return [expand(item) for item in value]
         if not isinstance(value, dict):
-            return copy.deepcopy(value)
+            return value
         if "$ref" in value:
             name = value["$ref"]
-            if field not in SELECTOR_FIELDS or set(value) != {"$ref"} or name not in definitions:
+            if (field not in SELECTOR_FIELDS or set(value) != {"$ref"}
+                    or not isinstance(name, str) or name not in definitions):
                 raise BuildError(f"Invalid selector reference: {name!r}")
-            return copy.deepcopy(definitions[name])
+            return definitions[name]
         if any(str(key).startswith("$") for key in value):
             raise BuildError("Unknown source directive")
         return {key: expand(item, key) for key, item in value.items()}
@@ -172,7 +173,7 @@ def expand_globals(source, app_ids):
     for group in groups:
         if "apps" in group or set(group) & SELECTOR_FIELDS:
             raise BuildError("Global groups use appScopes and rule-level selectors")
-        compiled = expand({**copy.deepcopy(defaults), **group})
+        compiled = expand({**defaults, **group})
         for flag in ["matchAnyApp", "matchSystemApp", "matchLauncher"]:
             if compiled.get(flag) is not False:
                 raise BuildError(f"Public default policy requires {flag}=false")
@@ -187,6 +188,7 @@ def make_artifacts(root: Path) -> dict[str, bytes]:
     root = Path(root)
     config = read_json(root / "config.json")
     require_object(config, "config")
+    require_int(config.get("schemaVersion"), "config.schemaVersion")
     if set(config) != CONFIG_FIELDS or config.get("schemaVersion") != 1:
         raise BuildError("Unexpected public config schema")
     for key in ["id", "version"]:
@@ -218,16 +220,19 @@ def make_artifacts(root: Path) -> dict[str, bytes]:
         "gkd.json5": encode(subscription),
         "gkd.version.json5": encode({"id": config["id"], "version": config["version"]}),
     }
+    app_groups = sum(len(app["groups"]) for app in apps)
+    app_rules = sum(rule_count(group) for app in apps for group in app["groups"])
+    global_rules = sum(rule_count(group) for group in globals_)
+    allowed = {str(group["key"]): len(group["apps"]) for group in globals_}
     release = {
         "id": config["id"], "name": config["name"], "version": config["version"],
         "counts": {
-            "apps": len(apps), "appGroups": sum(len(app["groups"]) for app in apps),
-            "appRules": sum(rule_count(group) for app in apps for group in app["groups"]),
-            "globalGroups": len(globals_), "globalRules": sum(rule_count(group) for group in globals_),
-            "globalAllowedApps": {str(group["key"]): len(group["apps"]) for group in globals_},
-            "groupsTotal": sum(len(app["groups"]) for app in apps) + len(globals_),
-            "rulesTotal": sum(rule_count(group) for app in apps for group in app["groups"]) + sum(rule_count(group) for group in globals_),
-            "globalScopeEntries": sum(len(group["apps"]) for group in globals_),
+            "apps": len(apps), "appGroups": app_groups, "appRules": app_rules,
+            "globalGroups": len(globals_), "globalRules": global_rules,
+            "globalAllowedApps": allowed,
+            "groupsTotal": app_groups + len(globals_),
+            "rulesTotal": app_rules + global_rules,
+            "globalScopeEntries": sum(allowed.values()),
             "globalScopeAppsUnion": len({app["id"] for group in globals_ for app in group["apps"]}),
         },
         "files": {name: {"sha256": hashlib.sha256(content).hexdigest(), "bytes": len(content)}
