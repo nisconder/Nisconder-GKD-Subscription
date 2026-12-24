@@ -169,6 +169,21 @@ class PublicBuildTests(unittest.TestCase):
     def test_reject_unknown_reference(self):
         self.invalid_source(lambda source: source["groups"][0]["rules"][0].update({"excludeMatches": {"$ref": "unknown"}}))
 
+    def test_reject_non_string_reference_with_build_error(self):
+        self.invalid_source(lambda source: source["groups"][0]["rules"][0].update({"matches": {"$ref": []}}))
+
+    def test_versions_are_integers_not_json_booleans_or_floats(self):
+        for version in (True, 1.0):
+            with self.subTest(version=version):
+                self.invalid_source(lambda source: source.update(formatVersion=version))
+                with tempfile.TemporaryDirectory() as directory:
+                    clean = Path(directory)
+                    copy_sources(clean)
+                    config = clean / "config.json"
+                    write(config, dict(BUILD.read_json(config), schemaVersion=version))
+                    with self.assertRaises(BUILD.BuildError):
+                        BUILD.make_artifacts(clean)
+
     def test_reject_unreviewed_default_expansion(self):
         self.invalid_source(lambda source: source["groupDefaults"].update({"matchAnyApp": True}))
 
